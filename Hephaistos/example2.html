@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en" style="width: 100%; height: 100%;">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mythic's Héphaïstos</title>
+</head>
+<body style="width: 100%; height: 100%; display: flex; justify-content: center; align-items: center;">
+  <div id="app" style="display: inline-block;">
+    <h1>Exemple d'utilisation de Héphaïstos</h1>
+  </div>
+  
+
+
+  <script>
+    const HephForgedSymbol = Symbol('HEPHAISTOS_FORGED_MASTERPIECE');
+    const HephSourceSymbol = Symbol('HEPHAISTOS_RAW_MATERIAL');
+
+
+    function parseSelector(selectorStr) {
+      return [
+        ...selectorStr.match(/((?:\[[^\]]+\])|(?:#|\.)[\w\-\d]+)|(?:[\w\-]+)/g)
+      ];
+    }
+
+    function nestedSelectorToList(nestedSelectorStr) {
+      const depth = nestedSelectorStr.match(/^\s*/)[0].length;
+
+      const rawSplit = nestedSelectorStr.trim()
+        .split(/(\[[^\]=]+(?:="[^"]+")?\])|(\s+)/g)
+        .filter((item, i, split) => !!item);
+
+      return splitArray(rawSplit, item => /\s+/.test(item))
+        .map(selectorArr => selectorArr.join(''));
+    }
+
+    function parseNestedSelector(nestedSelectorStr) {
+      const selectorList = nestedSelectorToList(nestedSelectorStr);
+      const [rootDescriptor, ...descriptorList] = selectorList.map(selector => new ElementDescriptor(selector));
+
+      let leafDescriptor = rootDescriptor;
+      for (descriptor of descriptorList) {
+        leafDescriptor.addChild(descriptor);
+        leafDescriptor = descriptor;
+      }
+
+      return {
+        depth,
+        root: rootDescriptor,
+        leaf: leafDescriptor,
+      };
+    }
+
+    function buildDescriptorTree(branchList, currentDepth = 0) {
+      const branchCursor = new Cursor(branchList);
+      const tree = attachBranchToTrunk(branchCursor);
+      return tree;
+    }
+
+    function attachBranchToTrunk(branchCursor) {
+      const trunk = branchCursor.value;
+      branchCursor.next();
+      let branch = branchCursor.value;
+
+      while (!branchCursor.done && branch.depth > trunk.depth) {
+        trunk.leaf.addChild(branch.root);
+        branch = attachBranchToTrunk(branchCursor);
+      }
+
+      return branch;
+    }
+
+    function buildFromSelectorString(descriptors) {
+      const docFrag = document.createDocumentFragment();
+      let parent, currentDepth = null;
+      let { descriptor, depth } = descriptors[0];
+
+      while(descriptors.length && (currentDepth === null || currentDepth <= depth)) {
+        currentDepth ??= depth;
+
+        if (currentDepth < depth) {
+          parent.appendChild(
+            buildFromSelectorString(descriptors)
+          );
+        } else {
+          descriptors.shift();
+          const el = createNodeFromDescriptor(descriptor.parent);
+          parent = el;
+          for (const descendant of descriptor.descendants) {
+            const child = createNodeFromDescriptor(descendant);
+            parent.appendChild(child);
+            parent = child;
+          }
+          docFrag.appendChild(el);
+        }
+
+        if (descriptors.length) {
+          ({ descriptor, depth } = descriptors[0]);
+        }
+      }
+      console.log('out');
+      return docFrag;
+    }
+
+
+    function createNodeFromDescriptor(nodeDescriptor) {
+      console.log(nodeDescriptor);
+      const { nodeName, id, classes, attributes } = nodeDescriptor;
+      const el = document.createElement(nodeName);
+      if (id !== null) {
+        el.setAttribute('id', id);
+      }
+      classes.forEach(className => el.classList.add(className));
+      for (const attrName in attributes) {
+        const attrValue = attributes[attrName];
+        el.setAttribute(attrName, attrValue);
+      }
+      return el;
+}
+
+
+    function createElementAttributesProxy(el) {
+      const proxy = new Proxy(el, {
+        get(el, propKey, proxy) {
+          if (propKey === 'append') {
+            return createChildrenSetter(el, proxy);
+          }
+
+          if (propKey in el) {
+            return typeof el[propKey] === 'function'
+              ? (...args) => el[propKey](...args)
+              : el[propKey];
+          }
+
+          if (propKey[0] === '#') {
+            el.setAttribute('id', propKey.substring(1));
+            return proxy;
+          }
+
+          switch(propKey) {
+            case Symbol.toPrimitive:
+            case 'toString':
+              return () => el.outerHTML;
+            case HephForgedSymbol:
+              return true;
+            case HephSourceSymbol:
+              return el;
+            case 'html':
+              return el.outerHTML;
+            case '$el':
+              return el;
+            case 'attr':
+              return createAttributesGetSet(el, proxy);
+            default:
+              el.classList.add(propKey);
+          }
+
+          return proxy;
+        }
+      });
+
+      function createAttributesGetSet(el, proxy) {
+        return (attrArg) => {
+          if (typeof attrArg === 'string') {
+            return el.getAttribute(arg);
+          }
+          for (attrKey in attrArg) {
+            el.setAttribute(attrKey, attrArg[attrKey] || '');
+          }
+          return proxy;
+        }
+      }
+
+      function createChildrenSetter(el, proxy) {
+        return (...children) => {
+          el.append(
+            ...children.map(child => child instanceof Hephaistos ? child[HephSourceSymbol] : child)
+          );
+          return proxy;
+        }
+      }
+
+      return proxy;
+    }
+
+
+    /// TESTS
+
+    const test = Hephaistos.forge.div['#root'].testClass.attr({ 'data-x': 42, 'data-tardis': 'Doctor Who ?', checked: '' }).append(
+        'Premier noeud text',
+        createEl('div'),
+        'Deuxieme noeud text',
+        Hephaistos.forge.span.append('Troisieme noeud text'),
+      );
+    console.log(test.children);
+    console.log(test.html);
+    document.body.append(test.$el);
+    document.body.append(Hephaistos.forge[`#IDTEST`]);
+    document.body.append(Hephaistos.build`
+      div#root.test-class.test2[checked="true"] div#container[checked](Text de test 1)section
+        div[style="border:1px solid red"]
+          div
+          div
+            p
+              span
+                (
+
+Text de
+test 2
+)
+              span
+            p
+            div
+              span
+            strong
+          b
+        div
+        b
+          a span
+
+    `);
+
+  </script>
+
+</body>
+</html>
